@@ -1,0 +1,73 @@
+name: sync
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Etape
+        run: |
+          L="$RUNNER_TEMP/l.log"
+          if ! python -u run.py > "$L" 2>&1; then
+            tail -n 5 "$L" | cut -c1-60
+            exit 1
+          fi
+          echo "ok ($(wc -l < "$L") lignes de journal)"
+
+      - name: Publier
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          CIBLE="$(find . -name list.txt -not -path './.git/*' | head -n 1)"
+          if [ -z "$CIBLE" ]; then
+            echo "list.txt absent, rien a publier"
+            exit 0
+          fi
+          echo "fichier : $CIBLE"
+
+          for tentative in 1 2 3 4 5; do
+            echo "--- tentative $tentative ---"
+            cp "$CIBLE" /tmp/list.txt
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            cp /tmp/list.txt "$CIBLE"
+            git add "$CIBLE"
+            if git diff --cached --quiet; then
+              echo "deja a jour"
+              exit 0
+            fi
+            git commit -q -m "auto: sync $(date -u +'%Y-%m-%d %H:%M UTC')"
+            if git push -q origin main; then
+              echo "pousse"
+              exit 0
+            fi
+            sleep 4
+          done
+          echo "echec apres 5 tentatives"
+          exit 1
+
+      - name: Auto-cleanup old workflow runs
+        if: always()
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 0
+          keep_minimum_runs: 10
